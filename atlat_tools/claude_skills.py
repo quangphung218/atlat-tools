@@ -76,6 +76,8 @@ class Skills:
         self.backups = self.claude / "backups" / "skills"
         self.cache = self.claude / "backups" / "skills-upstream.json"
         self.log_file = self.claude / "skills.log"
+        # upstream hash at which `npx skills update` changed nothing: not drift any more, so propose stops retrying it every night
+        self.noop_file = self.claude / "skills-noop.json"
         self.m = MESSAGES.get(lang, MESSAGES["en"])
         self.days = days
         self._usage = usage
@@ -196,7 +198,7 @@ class Skills:
                 out.append((name, v["source"], "unknown"))
             elif path not in t:
                 out.append((name, v["source"], "gone"))
-            elif t[path] != v.get("skillFolderHash"):
+            elif t[path] != v.get("skillFolderHash") and self.noop().get(name) != t[path]:
                 out.append((name, v["source"], "drift"))
         return out
 
@@ -237,6 +239,12 @@ class Skills:
         print(self.t("set", verb=self.t("disabled" if value == "off" else "enabled"), n=len(changed), list=", ".join(changed), dir=dest))
         return changed
 
+    def noop(self):
+        try:
+            return json.loads(self.noop_file.read_text())
+        except (OSError, ValueError):
+            return {}
+
     def upgrade(self, names, why):
         lk, done = self.lock(), []
         for n in names:
@@ -249,8 +257,17 @@ class Skills:
             issues = self.lint(self.skills / n)
             if r.returncode != 0 or any(x in issues for x in (self.t("lint_nomd"), self.t("lint_nofm"), self.t("lint_name"), self.t("lint_desc"))):
                 print(self.t("upfail", name=n, issues=issues, dir=dest)); continue
-            done.append(n)
             print(self.t("upok", name=n, a=(before or "?")[:7], b=(after or "?")[:7]) + (self.t("samehash") if before == after else ""))
+            if before == after:
+                v = lk[n]
+                tree = self.upstream().get(v["source"]) or {}
+                up = tree.get(v["skillPath"].rsplit("/SKILL.md", 1)[0])
+                if up:
+                    nm = self.noop(); nm[n] = up
+                    self.noop_file.parent.mkdir(parents=True, exist_ok=True)
+                    self.noop_file.write_text(json.dumps(nm, indent=1) + "\n")
+                continue
+            done.append(n)
         if done:
             self.log("upgrade", done, why)
         return done
