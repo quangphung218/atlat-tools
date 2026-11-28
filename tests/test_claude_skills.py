@@ -83,6 +83,21 @@ class SkillsTest(unittest.TestCase):
         self.assertNotIn(("disable", "deploy"), kinds)
         self.assertFalse(any(p["kind"] == "disable" and p["auto"] for p in props))
 
+    def test_noop_upgrade_stops_drift(self):
+        """npx update that leaves the hash unchanged must not be retried every night (orca-cli, 5 nights, 24–28/11)."""
+        self.s.lock_file = Path(self.tmp.name) / "lock.json"
+        self.s.lock_file.write_text(json.dumps({"skills": {"deploy": {"source": "o/r", "skillPath": "skills/deploy/SKILL.md", "skillFolderHash": "aaa"}}}))
+        self.s.upstream = lambda refresh=False: {"o/r": {"skills/deploy": "bbb"}}
+        self.s.lock = lambda: json.loads(self.s.lock_file.read_text())["skills"]
+        self.assertEqual([st for n, _, st in self.s.drift() if n == "deploy"], ["drift"])
+        from unittest import mock
+        fake = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(claude_skills.subprocess, "run", return_value=fake), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.s.upgrade(["deploy"], "test"), [])
+        self.assertEqual([st for n, _, st in self.s.drift() if n == "deploy"], [])
+        self.s.upstream = lambda refresh=False: {"o/r": {"skills/deploy": "ccc"}}
+        self.assertEqual([st for n, _, st in self.s.drift() if n == "deploy"], ["drift"], "a newer upstream is drift again")
+
     def test_cli_unused_json(self):
         usage = Path(self.tmp.name) / "usage.json"
         usage.write_text(json.dumps(USAGE))
